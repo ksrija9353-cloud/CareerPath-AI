@@ -1,0 +1,6 @@
+{
+  "name": "CareerPath AI",
+  "description": "Career Roadmap and Placement Readiness Platform helping college students analyze skill gaps, explore tech careers, and generate personalized AI learning roadmaps.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
