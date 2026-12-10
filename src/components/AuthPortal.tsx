@@ -156,7 +156,10 @@ export function AuthPortal({
         }
         const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
         await updateProfile(cred.user, { displayName: name.trim() });
-        await sendEmailVerification(cred.user);
+        await sendEmailVerification(cred.user, {
+  url: window.location.origin,
+  handleCodeInApp: false,
+});
         setInfoMessage(
           'Account created! Please check your inbox and verify your email address, then click Refresh Status below.',
         );
