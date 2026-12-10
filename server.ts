@@ -1,9 +1,14 @@
 import 'dotenv/config';
 import express from 'express';
 import path from 'path';
-import { GoogleGenAI, Type } from '@google/genai';
+import { ThinkingLevel, Type } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import { CAREER_ROLES } from './src/data/careerCatalog.ts';
+import {
+  classifyGeminiError,
+  GeminiGenerationError,
+  generateRoadmapJsonWithFallback,
+} from './src/server/geminiService.ts';
 import {
   hashPassword,
   PLATFORM_ADMIN_EMAIL,
@@ -57,21 +62,6 @@ const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: '1mb' }));
-
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured on the server.');
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
 
 function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
@@ -671,8 +661,6 @@ app.post('/api/roadmap/generate', requireApiAuth, async (req: ApiAuthRequest, re
     const verifiedPool = buildVerifiedResourcePool(role.title);
     const verifiedByUrl = new Map(verifiedPool.map((r) => [r.url, r]));
 
-    const ai = getGeminiClient();
-
     const projectsContext = projects.length
       ? projects.map((p) => `${p.title} (${p.techStack || 'general'})`).join('; ')
       : 'None listed yet';
@@ -707,12 +695,14 @@ ${verifiedLinksPrompt}
 
 Keep all text crisp, practical, and free of filler.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const { parsed } = await generateRoadmapJsonWithFallback({
       contents: prompt,
       config: {
         systemInstruction:
           'You are an experienced technical placement mentor and engineering hiring manager creating structured, realistic college placement roadmaps.',
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.LOW,
+        },
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
@@ -854,13 +844,6 @@ Keep all text crisp, practical, and free of filler.`;
         },
       },
     });
-
-    const rawJson = (response.text ?? '').trim();
-    if (!rawJson) {
-      return res.status(502).json({ error: 'Gemini returned an empty roadmap response.' });
-    }
-
-    const parsed = JSON.parse(rawJson);
 
     const normalizedTechSkills = Array.isArray(parsed.requiredTechnicalSkills)
       ? parsed.requiredTechnicalSkills.map((s: unknown) => String(s).slice(0, 80)).slice(0, 20)
@@ -1030,20 +1013,23 @@ Keep all text crisp, practical, and free of filler.`;
 
     return res.json({ roadmap: roadmapPayload, saved: false });
   } catch (err: unknown) {
-    console.error('Gemini roadmap generation failed:', err);
-    const rawMsg = err instanceof Error ? err.message : 'Failed to generate roadmap via Gemini AI.';
-    const lower = rawMsg.toLowerCase();
-    if (lower.includes('api_key_invalid') || lower.includes('permission_denied') || lower.includes('403')) {
-      return res.status(403).json({
-        error: 'Gemini API key is invalid or unauthorized. Please check GEMINI_API_KEY in Settings > Secrets.',
+    if (err instanceof DatabaseQueryError) {
+      return handleRouteError(res, err, 'Failed to save generated roadmap.');
+    }
+    if (err instanceof GeminiGenerationError) {
+      console.error(
+        `Gemini roadmap generation failed (${err.httpStatus}):`,
+        err.message,
+        err.triedModels,
+      );
+      return res.status(err.httpStatus).json({
+        error: err.message,
+        ...(err.triedModels.length ? { triedModels: err.triedModels } : {}),
       });
     }
-    if (lower.includes('resource_exhausted') || lower.includes('429')) {
-      return res.status(429).json({
-        error: 'Gemini API quota reached. Please retry shortly or verify billing/quota in Settings > Secrets.',
-      });
-    }
-    return res.status(502).json({ error: rawMsg });
+    const classified = classifyGeminiError(err);
+    console.error('Gemini roadmap generation failed:', classified.detailMessage);
+    return res.status(classified.httpStatus).json({ error: classified.userMessage });
   }
 });
 

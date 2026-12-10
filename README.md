@@ -1,20 +1,16 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# CareerPath AI
 
-# Run and deploy your AI Studio app
+CareerPath AI is an AI-powered career guidance platform designed for engineering students.
+- Generates personalized career roadmaps based on career goals.
+- Analyzes skill gaps and suggests areas for improvement.
+- Recommends useful learning resources.
+- Helps students track their learning progress.
+- Includes a coordinator dashboard for student management.
 
-This contains everything you need to run your app locally.
+**Technologies:** React, TypeScript, Node.js, Express.js, PostgreSQL, Google Gemini AI.
 
-View your app in AI Studio: https://ai.studio/apps/92bba9dd-dffc-42bc-b323-5ac84d9b2e9c
+**Live Demo:** https://careerpath-ai-cn72.onrender.com/
 
-## Run Locally
-
-**Prerequisites:**  Node.js
+**Goal:** Helping students build skills and prepare for successful careers.
 
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
