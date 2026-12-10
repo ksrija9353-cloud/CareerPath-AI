@@ -8,9 +8,9 @@ export const DEFAULT_GEMINI_MODELS = [
   'gemini-3.8-flash',
   'gemini-3.6-flash',
   'gemini-3.5-flash-lite',
-  'gemini-2.5-flash-lite',
-  'gemini-4-neon',
   'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite',
+  'gemini-4-neon',
 ] as const;
 
 export interface ModelAttemptRecord {
@@ -84,7 +84,7 @@ export function getGeminiClient(): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
-      timeout: 22_000,
+      timeout: 26_000,
       retryOptions: {
         attempts: 1,
       },
@@ -341,18 +341,47 @@ export function isEligibleTextModel(modelName: string, supportedActions?: string
   return true;
 }
 
+function modelPriorityScore(modelName: string): number {
+  const lower = modelName.toLowerCase();
+  if (lower.startsWith('gemini-4')) return 50 + (lower.includes('hydrogen') ? 5 : 0);
+  if (lower.startsWith('gemini-3.8')) return 48;
+  if (lower.startsWith('gemini-3.6')) return 46;
+  if (lower.startsWith('gemini-3.5')) return 44;
+  if (lower.startsWith('gemini-3')) return 40;
+  if (lower.startsWith('gemini-2.5')) return 10;
+  return 20;
+}
+
+export function sortDiscoveredModels(models: string[]): string[] {
+  return [...models].sort((a, b) => {
+    const diff = modelPriorityScore(b) - modelPriorityScore(a);
+    if (diff !== 0) return diff;
+    const aFlash = a.toLowerCase().includes('flash') ? 1 : 0;
+    const bFlash = b.toLowerCase().includes('flash') ? 1 : 0;
+    return bFlash - aFlash;
+  });
+}
+
+function configForModel(model: string, baseConfig: GenerateContentConfig): GenerateContentConfig {
+  if (model.toLowerCase().startsWith('gemini-2.5') && baseConfig.thinkingConfig) {
+    const { thinkingConfig: _omit, ...rest } = baseConfig;
+    return rest;
+  }
+  return baseConfig;
+}
+
 async function defaultListModels(): Promise<string[]> {
   const client = getGeminiClient();
-  const pager = await client.models.list({ config: { pageSize: 50 } });
+  const pager = await client.models.list({ config: { pageSize: 100 } });
   const discovered: string[] = [];
   for await (const m of pager) {
     if (!m.name) continue;
     if (isEligibleTextModel(m.name, m.supportedActions)) {
       discovered.push(m.name.replace(/^models\//, ''));
     }
-    if (discovered.length >= 25) break;
+    if (discovered.length >= 60) break;
   }
-  return discovered;
+  return sortDiscoveredModels(discovered);
 }
 
 export interface GenerateRoadmapJsonOptions {
@@ -389,11 +418,11 @@ export async function generateRoadmapJsonWithFallback(
   options: GenerateRoadmapJsonOptions,
 ): Promise<GenerateRoadmapJsonResult> {
   const initialModels = options.models?.length ? [...options.models] : resolveGeminiModels();
-  const maxRetriesPrimary = options.maxRetriesPerModel ?? 1;
+  const maxRetriesPrimary = options.maxRetriesPerModel ?? 0;
   const maxRetriesFallback = options.fallbackRetriesPerModel ?? 0;
-  const baseDelayMs = options.baseDelayMs ?? 600;
-  const maxDelayMs = options.maxDelayMs ?? 3000;
-  const totalBudgetMs = options.totalBudgetMs ?? 55_000;
+  const baseDelayMs = options.baseDelayMs ?? 900;
+  const maxDelayMs = options.maxDelayMs ?? 3500;
+  const totalBudgetMs = options.totalBudgetMs ?? 65_000;
   const sleepFn = options.sleepFn ?? defaultSleep;
   const nowFn = options.nowFn ?? Date.now;
   const randomFn = options.randomFn ?? Math.random;
@@ -408,15 +437,21 @@ export async function generateRoadmapJsonWithFallback(
   const state: { lastError: ClassifiedGeminiError | null } = { lastError: null };
   const triedModels: ModelAttemptRecord[] = [];
   const attemptedModelSet = new Set<string>();
+  const cooldownRetryCandidates: string[] = [];
 
-  const tryModels = async (modelList: string[], isDiscoveryPass: boolean) => {
+  const tryModels = async (
+    modelList: string[],
+    retriesAllowedFn: (idx: number) => number,
+    allowDuplicateModels = false,
+  ) => {
     for (let mIdx = 0; mIdx < modelList.length; mIdx++) {
       const model = modelList[mIdx];
-      if (attemptedModelSet.has(model)) continue;
-      attemptedModelSet.add(model);
+      if (!allowDuplicateModels) {
+        if (attemptedModelSet.has(model)) continue;
+        attemptedModelSet.add(model);
+      }
 
-      const retriesAllowed =
-        !isDiscoveryPass && mIdx === 0 ? maxRetriesPrimary : maxRetriesFallback;
+      const retriesAllowed = retriesAllowedFn(mIdx);
 
       for (let attempt = 0; attempt <= retriesAllowed; attempt++) {
         const elapsed = nowFn() - startedAt;
@@ -429,7 +464,7 @@ export async function generateRoadmapJsonWithFallback(
           const response = await generateFn({
             model,
             contents: options.contents,
-            config: options.config,
+            config: configForModel(model, options.config),
           });
           const parsed = parseRoadmapJsonText(response.text ?? '');
           return { parsed, modelUsed: model, attempts: totalAttempts };
@@ -453,6 +488,15 @@ export async function generateRoadmapJsonWithFallback(
               false,
               triedModels,
             );
+          }
+
+          if (
+            !allowDuplicateModels &&
+            !classified.switchModelImmediately &&
+            (classified.upstreamCode === 503 || classified.upstreamCode === 504) &&
+            !cooldownRetryCandidates.includes(model)
+          ) {
+            cooldownRetryCandidates.push(model);
           }
 
           if (classified.switchModelImmediately) {
@@ -484,18 +528,22 @@ export async function generateRoadmapJsonWithFallback(
     return undefined;
   };
 
-  const primaryPassResult = await tryModels(initialModels, false);
+  // Pass 1: Fail over quickly across all configured primary & fallback models
+  const primaryPassResult = await tryModels(
+    initialModels,
+    (idx) => (idx === 0 ? maxRetriesPrimary : maxRetriesFallback),
+  );
   if (primaryPassResult) {
     return primaryPassResult;
   }
 
-  // If static models all failed with retryable errors and budget remains, discover active models via API
+  // Pass 2: Dynamically discover newer/other available models if static models all failed
   if (listModelsFn && nowFn() - startedAt < totalBudgetMs - 4000) {
     try {
       const discovered = await listModelsFn();
-      const freshCandidates = discovered.filter((m) => !attemptedModelSet.has(m)).slice(0, 3);
+      const freshCandidates = discovered.filter((m) => !attemptedModelSet.has(m)).slice(0, 6);
       if (freshCandidates.length > 0) {
-        const discoveryResult = await tryModels(freshCandidates, true);
+        const discoveryResult = await tryModels(freshCandidates, () => maxRetriesFallback);
         if (discoveryResult) {
           return discoveryResult;
         }
@@ -505,6 +553,23 @@ export async function generateRoadmapJsonWithFallback(
         'Gemini models.list fallback discovery failed:',
         listErr instanceof Error ? listErr.message : listErr,
       );
+    }
+  }
+
+  // Pass 3: Brief exponential-backoff cooldown retry on the top 2 transient 503/504 candidates
+  const retryRoundModels = cooldownRetryCandidates.slice(0, 2);
+  for (let rIdx = 0; rIdx < retryRoundModels.length; rIdx++) {
+    const expDelay = Math.min(maxDelayMs, baseDelayMs * 2 ** rIdx);
+    const jitter = Math.round(randomFn() * Math.min(350, expDelay * 0.4));
+    const delayMs = expDelay + jitter;
+    const remainingBudget = totalBudgetMs - (nowFn() - startedAt);
+    if (remainingBudget <= delayMs + 3000) {
+      break;
+    }
+    await sleepFn(delayMs);
+    const retryResult = await tryModels([retryRoundModels[rIdx]], () => 0, true);
+    if (retryResult) {
+      return retryResult;
     }
   }
 

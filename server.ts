@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import path from 'path';
-import { Type } from '@google/genai';
+import { ThinkingLevel, Type } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import { CAREER_ROLES } from './src/data/careerCatalog.ts';
 import {
@@ -700,6 +700,9 @@ Keep all text crisp, practical, and free of filler.`;
       config: {
         systemInstruction:
           'You are an experienced technical placement mentor and engineering hiring manager creating structured, realistic college placement roadmaps.',
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.LOW,
+        },
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
