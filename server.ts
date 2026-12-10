@@ -1014,8 +1014,15 @@ Keep all text crisp, practical, and free of filler.`;
       return handleRouteError(res, err, 'Failed to save generated roadmap.');
     }
     if (err instanceof GeminiGenerationError) {
-      console.error(`Gemini roadmap generation failed (${err.httpStatus}):`, err.message);
-      return res.status(err.httpStatus).json({ error: err.message });
+      console.error(
+        `Gemini roadmap generation failed (${err.httpStatus}):`,
+        err.message,
+        err.triedModels,
+      );
+      return res.status(err.httpStatus).json({
+        error: err.message,
+        ...(err.triedModels.length ? { triedModels: err.triedModels } : {}),
+      });
     }
     const classified = classifyGeminiError(err);
     console.error('Gemini roadmap generation failed:', classified.detailMessage);
