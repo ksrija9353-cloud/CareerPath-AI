@@ -46,10 +46,59 @@ async function getBearerHeaders(): Promise<Record<string, string>> {
   };
 }
 
+export class ApiRequestError extends Error {
+  readonly status: number;
+  readonly isRetryable: boolean;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.status = status;
+    this.isRetryable = status === 429 || status === 502 || status === 503 || status === 504;
+  }
+}
+
+function normalizeApiErrorMessage(rawMessage: string, status: number, fallbackError: string): string {
+  const trimmed = rawMessage.trim();
+  if (!trimmed) {
+    if (status === 503 || status === 502 || status === 504) {
+      return 'The service is temporarily unavailable due to high demand. Please try again shortly.';
+    }
+    return fallbackError;
+  }
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: { code?: number; status?: string; message?: string } };
+      if (parsed?.error?.code === 503 || parsed?.error?.status === 'UNAVAILABLE') {
+        return 'The AI service is temporarily experiencing high demand. Please try again in a few moments.';
+      }
+      if (typeof parsed?.error?.message === 'string' && parsed.error.message.trim()) {
+        return parsed.error.message.trim();
+      }
+    } catch {
+      // Fall through if not valid JSON
+    }
+  }
+  return trimmed;
+}
+
 async function parseJsonResponse<T>(res: Response, fallbackError: string): Promise<T> {
-  const data = await res.json().catch(() => ({}));
+  const rawText = await res.text().catch(() => '');
+  let data: Record<string, unknown> = {};
+  if (rawText) {
+    try {
+      const parsed = JSON.parse(rawText) as unknown;
+      if (parsed && typeof parsed === 'object') {
+        data = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Non-JSON response (e.g. gateway HTML error page)
+    }
+  }
   if (!res.ok) {
-    throw new Error(typeof data?.error === 'string' ? data.error : fallbackError);
+    const serverMsg = typeof data.error === 'string' ? data.error : '';
+    const message = normalizeApiErrorMessage(serverMsg, res.status, fallbackError);
+    throw new ApiRequestError(message, res.status);
   }
   return data as T;
 }
@@ -239,11 +288,19 @@ export async function generateRoadmapApi(payload: {
   saved?: boolean;
 }> {
   const headers = await getBearerHeaders();
-  const res = await fetch('/api/roadmap/generate', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-  });
+  let res: Response;
+  try {
+    res = await fetch('/api/roadmap/generate', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new ApiRequestError(
+      'Unable to reach the server to generate your roadmap. Please check your connection and try again.',
+      503,
+    );
+  }
   return parseJsonResponse(res, 'Failed to generate career roadmap.');
 }
 

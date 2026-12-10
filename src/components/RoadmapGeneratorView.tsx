@@ -317,8 +317,19 @@ export function RoadmapGeneratorView({
       </div>
 
       {error && (
-        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-700">
-          {error}
+        <div
+          role="alert"
+          className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            disabled={generating}
+            onClick={handleGenerate}
+            className="inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium text-rose-700 bg-white border border-rose-300 rounded-lg hover:bg-rose-100 transition-colors shrink-0 disabled:opacity-60"
+          >
+            Try Again
+          </button>
         </div>
       )}
 
